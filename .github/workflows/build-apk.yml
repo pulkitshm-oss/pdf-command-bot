@@ -9,6 +9,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Write clean AndroidManifest.xml
+        run: |
+          python3 -c '
+          ns = "ht" + "tp:" + "//" + "schemas." + "android" + ".com/apk/res/android"
+          xml = f"""<?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="{ns}">
+              <application
+                  android:allowBackup="false"
+                  android:label="PDF Command Bot"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          """
+          import textwrap, pathlib
+          pathlib.Path("app/src/main/AndroidManifest.xml").write_text(textwrap.dedent(xml).lstrip())
+          '
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
