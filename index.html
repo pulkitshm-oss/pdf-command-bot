@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#1f2328" />
+  <link rel="manifest" href="./manifest.json" />
+  <title>PDF Command Bot</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px; line-height: 1.45; }
+    input[type="text"], button { width: 100%; padding: 10px 12px; margin: 8px 0; box-sizing: border-box; font-size: 15px; }
+    button { cursor: pointer; font-weight: 600; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .card { border: 1px solid #d0d7de; border-radius: 8px; padding: 12px; margin: 10px 0; background: #f6f8fa; font-size: 14px; }
+    #status { font-size: 13px; color: #333; white-space: pre-wrap; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <h2>PDF Command Bot</h2>
+  <input id="files" type="file" accept="application/pdf" multiple />
+  <input id="prompt" type="text" value="split 1-3 then rotate 90 then strip metadata"
+         placeholder="Separate steps with 'then' or ';'" />
+  <div class="card">
+    <strong>Planned steps</strong>
+    <div id="preview"></div>
+  </div>
+  <button id="run" disabled>Loading PDF engine...</button>
+  <div id="status">Pick 1 or more PDFs (multiple PDFs merge automatically).</div>
+
+  <script>
+    const PDF_LIB_URL =
+      "ht" + "tps://" + "unpkg" + ".com/pdf-lib@1.17.1/dist/pdf-lib.min.js";
+
+    const filesEl = document.getElementById("files");
+    const promptEl = document.getElementById("prompt");
+    const previewEl = document.getElementById("preview");
+    const statusEl = document.getElementById("status");
+    const runEl = document.getElementById("run");
+
+    function loadPdfLib() {
+      if (window.PDFLib) return Promise.resolve(window.PDFLib);
+      return new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = PDF_LIB_URL;
+        s.onload = () => resolve(window.PDFLib);
+        s.onerror = () => reject(new Error("Could not load pdf-lib. Open once while online."));
+        document.head.appendChild(s);
+      });
+    }
+
+    function parsePages(text) {
+      const out = [];
+      const re = /(\d+)\s*(?:-|to)\s*(\d+)|(\d+)/g;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        if (m[1] && m[2]) {
+          const a = Number(m[1]), b = Number(m[2]);
+          const step = a <= b ? 1 : -1;
+          for (let i = a; step > 0 ? i <= b : i >= b; i += step) out.push(i);
+        } else if (m[3]) {
+          out.push(Number(m[3]));
+        }
+      }
+      return [...new Set(out.filter((n) => n > 0))];
+    }
+
+    function parseCommands(input) {
+      return input.toLowerCase().split(/\b(?:then|and then)\b|;/).map((raw) => {
+        const s = raw.trim();
+        const pages = parsePages(s);
+        if (/^(split|keep|extract)\b/.test(s) && pages.length) return { type: "split", pages };
+        if (/^(remove|delete|drop)\b/.test(s) && pages.length) return { type: "remove", pages };
+        if (/^rotate\b/.test(s)) {
+          const degMatch = s.match(/\b(90|180|270)\b/);
+          const deg = degMatch ? Number(degMatch[1]) : 90;
+          const target = parsePages(s.split("by")[0]).filter((p) => p !== deg);
+          return { type: "rotate", deg, pages: target.length ? target : null };
+        }
+        if (/^(compress|shrink)\b/.test(s)) return { type: "compress" };
+        if (s.includes("reverse")) return { type: "reverse" };
+        if (s.includes("metadata") || s.includes("clean info")) return { type: "strip" };
+        return null;
+      }).filter(Boolean);
+    }
+
+    function formatCmd(c) {
+      if (c.type === "split") return `Keep pages: ${c.pages.join(", ")}`;
+      if (c.type === "remove") return `Remove pages: ${c.pages.join(", ")}`;
+      if (c.type === "rotate") return `Rotate ${c.pages ? "pages " + c.pages.join(", ") : "all pages"} by ${c.deg}°`;
+      if (c.type === "compress") return "Optimize PDF object streams (lossless)";
+      if (c.type === "reverse") return "Reverse page order";
+      return "Strip document metadata";
+    }
+
+    function updatePreview() {
+      const files = [...filesEl.files];
+      const cmds = parseCommands(promptEl.value);
+      const lines = [];
+      if (files.length > 1) lines.push(`• Merge ${files.length} selected PDFs first`);
+      if (!cmds.length) {
+        lines.push(
+          files.length > 1
+            ? "No extra edits — will save merged PDF."
+            : "No command matched. Try: split 1-3, remove 2, rotate 90, reverse, strip metadata"
+        );
+      } else {
+        cmds.forEach((c, i) => lines.push(`${i + 1}. ${formatCmd(c)}`));
+      }
+      previewEl.innerHTML = lines.map((l) => `<div>${l}</div>`).join("");
+      runEl.disabled = !window.PDFLib || !files.length || (!cmds.length && files.length === 1);
+    }
+
+    filesEl.addEventListener("change", updatePreview);
+    promptEl.addEventListener("input", updatePreview);
+
+    loadPdfLib()
+      .then(() => {
+        runEl.textContent = "Run & Download PDF";
+        updatePreview();
+      })
+      .catch((err) => {
+        runEl.textContent = "Engine unavailable offline";
+        statusEl.textContent = err.message;
+      });
+
+    runEl.addEventListener("click", async () => {
+      const { PDFDocument, degrees } = window.PDFLib;
+      const files = [...filesEl.files];
+      const cmds = parseCommands(promptEl.value);
+      statusEl.textContent = "Processing locally...";
+      try {
+        let doc = await PDFDocument.create();
+        for (const f of files) {
+          const src = await PDFDocument.load(await f.arrayBuffer(), { ignoreEncryption: true });
+          const copied = await doc.copyPages(src, src.getPageIndices());
+          copied.forEach((p) => doc.addPage(p));
+        }
+        let useObjectStreams = false;
+        for (const c of cmds) {
+          const total = doc.getPageCount();
+          if (c.type === "split") {
+            const out = await PDFDocument.create();
+            const idx = c.pages.filter((p) => p >= 1 && p <= total).map((p) => p - 1);
+            if (!idx.length) throw new Error("No valid pages matched split range.");
+            (await out.copyPages(doc, idx)).forEach((p) => out.addPage(p));
+            doc = out;
+          } else if (c.type === "remove") {
+            const drop = new Set(c.pages);
+            const keep = Array.from({ length: total }, (_, i) => i + 1)
+              .filter((p) => !drop.has(p))
+              .map((p) => p - 1);
+            if (!keep.length) throw new Error("Cannot remove every page.");
+            const out = await PDFDocument.create();
+            (await out.copyPages(doc, keep)).forEach((p) => out.addPage(p));
+            doc = out;
+          } else if (c.type === "rotate") {
+            const targets = c.pages ? new Set(c.pages) : null;
+            doc.getPages().forEach((page, i) => {
+              if (!targets || targets.has(i + 1)) {
+                page.setRotation(degrees((page.getRotation().angle + c.deg) % 360));
+              }
+            });
+          } else if (c.type === "reverse") {
+            const out = await PDFDocument.create();
+            const rev = Array.from({ length: total }, (_, i) => total - 1 - i);
+            (await out.copyPages(doc, rev)).forEach((p) => out.addPage(p));
+            doc = out;
+          } else if (c.type === "strip") {
+            doc.setTitle("");
+            doc.setAuthor("");
+            doc.setSubject("");
+            doc.setKeywords([]);
+            doc.setCreator("");
+            doc.setProducer("");
+          } else if (c.type === "compress") {
+            useObjectStreams = true;
+          }
+        }
+        const bytes = await doc.save({ useObjectStreams });
+        const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "edited.pdf";
+        a.click();
+        URL.revokeObjectURL(url);
+        statusEl.textContent = `Done (${Math.round(bytes.byteLength / 1024)} KB)`;
+      } catch (err) {
+        statusEl.textContent = `Error: ${err.message}`;
+      }
+    });
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js");
+    }
+  </script>
+</body>
+</html>
