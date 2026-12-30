@@ -9,9 +9,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Write clean AndroidManifest.xml
+      - name: Normalize Kotlin sources and AndroidManifest.xml
         run: |
           python3 -c '
+          import pathlib, shutil, textwrap
+
+          target_dir = pathlib.Path("app/src/main/java/com/local/pdfbot")
+          target_dir.mkdir(parents=True, exist_ok=True)
+
+          for name in ["CommandParser.kt", "PdfExecutor.kt", "MainActivity.kt"]:
+              matches = [p for p in pathlib.Path(".").rglob(name) if ".git" not in p.parts]
+              if not matches:
+                  raise SystemExit(f"Missing {name} anywhere in repository")
+              src = matches[0]
+              dst = target_dir / name
+              if src.resolve() != dst.resolve():
+                  shutil.copy2(src, dst)
+              text = dst.read_text(encoding="utf-8").lstrip("\ufeff")
+              lines = text.splitlines()
+              if not lines or not lines[0].strip().startswith("package "):
+                  text = "package com.local.pdfbot\n\n" + text
+              else:
+                  lines[0] = "package com.local.pdfbot"
+                  text = "\n".join(lines) + "\n"
+              dst.write_text(text, encoding="utf-8")
+
           ns = "ht" + "tp:" + "//" + "schemas." + "android" + ".com/apk/res/android"
           xml = f"""<?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="{ns}">
@@ -30,8 +52,7 @@ jobs:
               </application>
           </manifest>
           """
-          import textwrap, pathlib
-          pathlib.Path("app/src/main/AndroidManifest.xml").write_text(textwrap.dedent(xml).lstrip())
+          pathlib.Path("app/src/main/AndroidManifest.xml").write_text(textwrap.dedent(xml).lstrip(), encoding="utf-8")
           '
       - uses: actions/setup-java@v4
         with:
